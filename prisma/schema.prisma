@@ -1,0 +1,136 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  ADMIN
+  MEMBER
+}
+
+enum AuditStatus {
+  PENDING
+  COMPLETED
+  PARTIAL
+  FAILED
+}
+
+enum AiStatus {
+  NOT_STARTED
+  COMPLETED
+  FAILED
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  PROPOSAL_SENT
+  WON
+  CLOSED
+}
+
+enum ProposalStatus {
+  DRAFT
+  FINAL
+}
+
+model User {
+  id            String     @id @default(cuid())
+  name          String
+  email         String     @unique
+  passwordHash  String
+  role          Role       @default(MEMBER)
+  createdAt     DateTime   @default(now())
+  notes         Note[]
+  assignedLeads Lead[]     @relation("AssignedLeads")
+  proposals     Proposal[]
+}
+
+model Audit {
+  id            String      @id @default(cuid())
+  url           String
+  status        AuditStatus @default(PENDING)
+  mobile        Json? // normalized PSI result for mobile
+  desktop       Json? // normalized PSI result for desktop
+  errorCode     String? // e.g. UNREACHABLE, QUOTA, TIMEOUT
+  source        String      @default("Google PageSpeed Insights API v5")
+  aiStatus      AiStatus    @default(NOT_STARTED)
+  aiSummary     String?
+  aiRecs        Json? // [{priority, title, action, businessReason, linkedFindingIds[]}]
+  aiModel       String?
+  aiGeneratedAt DateTime?
+  ipHash        String? // salted SHA-256 of the requester IP, used only for rate limiting
+  createdAt     DateTime    @default(now())
+  lead          Lead?
+  proposals     Proposal[]
+
+  @@index([createdAt])
+  @@index([ipHash, createdAt])
+}
+
+model Lead {
+  id           String     @id @default(cuid())
+  name         String
+  email        String
+  businessName String?
+  message      String?
+  consent      Boolean    @default(false)
+  status       LeadStatus @default(NEW)
+  auditId      String     @unique
+  audit        Audit      @relation(fields: [auditId], references: [id], onDelete: Cascade)
+  assignedToId String?
+  assignedTo   User?      @relation("AssignedLeads", fields: [assignedToId], references: [id])
+  notes        Note[]
+  proposals    Proposal[]
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@index([status])
+}
+
+model Note {
+  id        String   @id @default(cuid())
+  body      String
+  leadId    String
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  createdAt DateTime @default(now())
+}
+
+model Proposal {
+  id               String         @id @default(cuid())
+  title            String
+  objectives       String
+  services         Json // [{name, description}]
+  deliverables     String
+  timeline         String // estimate text, e.g. "3-4 weeks (estimate)"
+  budgetAmount     Decimal?       @db.Decimal(12, 2)
+  currency         String         @default("PKR")
+  selectedFindings Json // [{id, title, category, severity}] picked by the admin
+  status           ProposalStatus @default(DRAFT)
+  leadId           String?
+  lead             Lead?          @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  auditId          String
+  audit            Audit          @relation(fields: [auditId], references: [id])
+  createdById      String
+  createdBy        User           @relation(fields: [createdById], references: [id])
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+}
+
+// Generic event log used for rate limiting lead submissions and failed logins.
+// Stores only a salted hash of the IP, never the raw address.
+model RateLimitEvent {
+  id        String   @id @default(cuid())
+  kind      String // "lead" | "login_fail"
+  ipHash    String
+  createdAt DateTime @default(now())
+
+  @@index([kind, ipHash, createdAt])
+}
